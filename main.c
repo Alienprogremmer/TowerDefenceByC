@@ -2,6 +2,7 @@
 #include "raymath.h"
 #include <stdbool.h>
 #include <stdio.h>
+#include <string.h>
 
 // ----- GRID -----
 #define TILE_SIZE 32
@@ -28,6 +29,7 @@ typedef struct Enemy {
     int reward;
 
     int waypointIndex;
+    int baseDamage;   // damage dealt to base on arrival
 
     // animation (3 frames in a row)
     int frameWidth, frameHeight;
@@ -112,6 +114,14 @@ Enemy enemies[MAX_ENEMIES];
 EnemyWave wave;
 
 Tower towers[MAX_TOWERS];
+
+// base (end of path)
+int baseHealth    = 200;
+int baseMaxHealth = 200;
+bool gameOver     = false;
+
+// map backup for restart
+int gameMapBackup[MAP_HEIGHT][MAP_WIDTH];
 
 // path
 Vector2 waypoints[MAX_WAYPOINTS];
@@ -203,7 +213,13 @@ static void UpdateEnemyMovement(Enemy *e) {
     if (!e->active) return;
 
     if (e->waypointIndex >= waypointCount) {
-        e->active = false; // reached end
+        // enemy reached the base — deal damage
+        baseHealth -= e->baseDamage;
+        if (baseHealth <= 0) {
+            baseHealth = 0;
+            gameOver   = true;
+        }
+        e->active = false;
         return;
     }
 
@@ -264,16 +280,18 @@ static void SpawnEnemy(Texture2D *tex) {
     e->pos = waypoints[0];
     e->waypointIndex = 1;
 
-    // defaults
+    // defaults (yellow)
     e->speed = 60.0f;
     e->health = 100;
     e->reward = 10;
+    e->baseDamage = 10;
 
     // orange
     if (tex == &orangeSlimeTex) {
         e->speed = 70.0f;
         e->health = 120;
         e->reward = 12;
+        e->baseDamage = 15;
     }
 
     // red mini boss
@@ -281,6 +299,7 @@ static void SpawnEnemy(Texture2D *tex) {
         e->speed = 45.0f;
         e->health = 400;
         e->reward = 50;
+        e->baseDamage = 40;
     }
 
     // boss
@@ -288,6 +307,7 @@ static void SpawnEnemy(Texture2D *tex) {
         e->speed = 35.0f;
         e->health = 1500;
         e->reward = 250;
+        e->baseDamage = 100;
     }
 
     e->maxHealth = e->health;
@@ -371,6 +391,79 @@ static void UpdateWave(EnemyWave *w) {
         }
         return;
     }
+}
+
+// ---------------- BASE ----------------
+static void DrawBase(void) {
+    // base sits on the last waypoint tile
+    Vector2 basePos = waypoints[waypointCount - 1];
+    int bx = (int)basePos.x;
+    int by = (int)basePos.y;
+
+    // draw a distinct coloured tile so the player can see the base
+    DrawRectangle(bx, by, TILE_SIZE, TILE_SIZE, (Color){180, 60, 60, 255});
+    DrawRectangleLinesEx((Rectangle){(float)bx,(float)by,(float)TILE_SIZE,(float)TILE_SIZE}, 2, MAROON);
+    DrawText("BASE", bx + 2, by + 9, 10, WHITE);
+
+    // health bar below the tile
+    float pct  = (baseMaxHealth > 0) ? ((float)baseHealth / (float)baseMaxHealth) : 0.0f;
+    int barW   = TILE_SIZE;
+    int barH   = 5;
+    int barX   = bx;
+    int barY   = by + TILE_SIZE + 2;
+    DrawRectangle(barX, barY, barW, barH, (Color){60,60,60,255});
+    DrawRectangle(barX, barY, (int)(barW * pct), barH, RED);
+    DrawText(TextFormat("%d/%d", baseHealth, baseMaxHealth), barX, barY + barH + 1, 10, MAROON);
+}
+
+// ---------------- GAME OVER / RESTART ----------------
+static void ResetGame(void) {
+    memcpy(gameMap, gameMapBackup, sizeof(gameMap));
+
+    for (int i = 0; i < MAX_ENEMIES; i++) enemies[i].active = false;
+    for (int i = 0; i < MAX_TOWERS; i++) towers[i].active  = false;
+
+    wave.waveNumber = 0;
+    StartWave(&wave);
+
+    coins        = 300;
+    selectedTile = -1;
+    baseHealth   = baseMaxHealth;
+    gameOver     = false;
+    for (int i = 0; i < NUM_BUTTONS; i++) buttons[i].isSelected = false;
+}
+
+static void DrawGameOver(void) {
+    int sw = MAP_WIDTH  * TILE_SIZE;
+    int sh = MAP_HEIGHT * TILE_SIZE;
+
+    // dim overlay
+    DrawRectangle(0, 0, sw, sh, (Color){0,0,0,160});
+
+    // panel
+    int pw = 360, ph = 200;
+    int px = (sw - pw) / 2;
+    int py = (sh - ph) / 2;
+    DrawRectangle(px, py, pw, ph, (Color){40,10,10,240});
+    DrawRectangleLinesEx((Rectangle){(float)px,(float)py,(float)pw,(float)ph}, 3, RED);
+
+    DrawText("GAME OVER", px + 80, py + 30, 40, RED);
+    DrawText("Your base was destroyed!", px + 30, py + 80, 18, LIGHTGRAY);
+
+    // restart button
+    Rectangle btn = {(float)(px + pw/2 - 80), (float)(py + 130), 160, 45};
+    Vector2 m     = GetMousePosition();
+    bool hovered  = CheckCollisionPointRec(m, btn);
+    DrawRectangleRec(btn, hovered ? (Color){200,50,50,255} : (Color){140,30,30,255});
+    DrawRectangleLinesEx(btn, 2, RED);
+    DrawText("RESTART", (int)btn.x + 32, (int)btn.y + 12, 22, WHITE);
+
+    if (hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+        ResetGame();
+    }
+
+    DrawText("Press R to restart", px + 80, py + 180, 16, GRAY);
+    if (IsKeyPressed(KEY_R)) ResetGame();
 }
 
 // ---------------- TOWERS ----------------
@@ -674,6 +767,9 @@ int main(void) {
     LoadTextures();
     BuildPath();
 
+    // snapshot the untouched map so we can restore it on restart
+    memcpy(gameMapBackup, gameMap, sizeof(gameMap));
+
     // init enemy pool
     for (int i = 0; i < MAX_ENEMIES; i++) enemies[i].active = false;
 
@@ -687,23 +783,26 @@ int main(void) {
     while (!WindowShouldClose()) {
         mouse = GetMousePosition();
 
-        UpdateButtons();
-        UpdateWave(&wave);
+        if (!gameOver) {
+            UpdateButtons();
+            UpdateWave(&wave);
 
-        // update enemies
-        for (int i = 0; i < MAX_ENEMIES; i++) {
-            if (!enemies[i].active) continue;
-            UpdateEnemyMovement(&enemies[i]);
-            UpdateEnemyAnim(&enemies[i]);
+            // update enemies
+            for (int i = 0; i < MAX_ENEMIES; i++) {
+                if (!enemies[i].active) continue;
+                UpdateEnemyMovement(&enemies[i]);
+                UpdateEnemyAnim(&enemies[i]);
+            }
+
+            // towers attack
+            UpdateTowers();
         }
-
-        // towers attack
-        UpdateTowers();
 
         BeginDrawing();
         ClearBackground(RAYWHITE);
 
         RenderMap();
+        DrawBase();
 
         // draw enemies on top
         for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -711,7 +810,12 @@ int main(void) {
         }
 
         DrawUI();
-        HandlePlacement();
+
+        if (!gameOver) {
+            HandlePlacement();
+        } else {
+            DrawGameOver();
+        }
 
         EndDrawing();
     }
